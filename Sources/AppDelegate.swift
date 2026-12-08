@@ -6,6 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var overlay: OverlayController!
     private var hotKey: HotKeyManager!
     private var sliders: [NSSlider] = []
+    private let usageWindow = UsageWindowController()
 
     private var toggleItem: NSMenuItem?
     private var multiItem: NSMenuItem?
@@ -28,7 +29,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // Global hotkey: ⌃⌥⌘H toggles dimming.
         hotKey = HotKeyManager()
-        hotKey.onTrigger = { [weak self] in self?.performToggle() }
+        hotKey.onTrigger = { [weak self] in
+            UsageTracker.shared.record(.hotkey)
+            self?.performToggle()
+        }
     }
 
     private func buildMenu() {
@@ -100,6 +104,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         menu.addItem(.separator())
 
+        let usage = NSMenuItem(title: "Usage Heatmap…",
+                               action: #selector(showUsage), keyEquivalent: "")
+        usage.target = self
+        menu.addItem(usage)
+
         let quit = NSMenuItem(title: "Quit HazeClone",
                               action: #selector(quit), keyEquivalent: "q")
         quit.target = self
@@ -136,27 +145,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func toggleDimming(_ sender: NSMenuItem) {
+        UsageTracker.shared.record(.toggle)
         performToggle()
     }
 
     @objc private func sliderChanged(_ sender: NSSlider) {
+        // Count one use per drag (on release), not per tiny movement.
+        if NSApp.currentEvent?.type == .leftMouseUp,
+           let f = [Feature.opacity0, .opacity1, .opacity2][safe: sender.tag] {
+            UsageTracker.shared.record(f)
+        }
         overlay.setDim(sender.tag, CGFloat(sender.doubleValue))
         // Reflect any neighbours that were pushed to keep the order.
         for (i, sl) in sliders.enumerated() { sl.doubleValue = Double(overlay.dims[i]) }
     }
 
     @objc private func toggleMultiWindow(_ sender: NSMenuItem) {
+        UsageTracker.shared.record(.multi)
         overlay.multiWindowMode.toggle()
         sender.state = overlay.multiWindowMode ? .on : .off
     }
 
     @objc private func setDepth(_ sender: NSMenuItem) {
         overlay.depthLevels = sender.tag
+        UsageTracker.shared.record([Feature.depth1, .depth2, .depth3][sender.tag - 1])
         for (i, sl) in sliders.enumerated() { sl.isEnabled = i < sender.tag }
         sender.menu?.items.forEach { $0.state = ($0.tag == sender.tag) ? .on : .off }
     }
 
     @objc private func toggleLogin(_ sender: NSMenuItem) {
+        UsageTracker.shared.record(.login)
         let want = (sender.state != .on)
         if LoginItem.set(want) {
             sender.state = want ? .on : .off
@@ -167,7 +185,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    @objc private func showUsage() { usageWindow.show() }
+
     @objc private func quit() {
+        UsageTracker.shared.record(.quit)
         NSApp.terminate(nil)
     }
+}
+
+private extension Array {
+    subscript(safe i: Int) -> Element? { indices.contains(i) ? self[i] : nil }
 }

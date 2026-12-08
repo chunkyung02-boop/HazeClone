@@ -69,6 +69,7 @@ open HazeClone.app
 - **Finder:** 얇은 툴바 띠(높이 52px)는 무시하고 본체 창을 기준으로 정렬.
 - **Mission Control / Launchpad / App Exposé:** 화면에 나타나는 동안 어둠 막을 자동으로 숨김.
 - **스크린샷·Spotlight 같은 임시 창 앱:** 앞 앱이 바뀐 것으로 취급하지 않고 현재 상태 유지.
+- **Usage Heatmap…** — 버튼별 클릭 횟수를 열화상(파랑→빨강)과 순위로 표시. 기록은 이 Mac에만 저장되고 네트워크로 보내지 않음.
 - **Quit HazeClone** — 종료
 
 ### 확장 기능 상세
@@ -96,7 +97,9 @@ HazeClone/
 │  ├─ AppDelegate.swift       # 메뉴바 상태 아이템 + 슬라이더/토글 UI
 │  ├─ OverlayController.swift # 오버레이 창 + z-order 재정렬 핵심 로직
 │  ├─ HotKeyManager.swift     # 전역 단축키 (Carbon)
-│  └─ LoginItem.swift         # 로그인 자동 실행 (SMAppService)
+│  ├─ LoginItem.swift         # 로그인 자동 실행 (SMAppService)
+│  ├─ UsageTracker.swift      # 버튼 클릭 횟수 (로컬 저장)
+│  └─ UsageWindow.swift       # 열화상/순위 창
 ├─ Tools/make_icon.swift      # 앱 아이콘 생성 스크립트
 ├─ Resources/AppIcon.icns     # 앱 아이콘
 ├─ build.sh                   # swiftc로 .app 번들 생성

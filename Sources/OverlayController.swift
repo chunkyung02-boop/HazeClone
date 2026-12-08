@@ -184,7 +184,7 @@ final class OverlayController {
                 as? [[String: Any]] else { return ([], false) }
 
         // Mission Control / Launchpad / App Exposé: the Dock process shows
-        // full-screen windows at a positive layer. Dimming there would darken
+        // full-screen windows above the Dock level (the auto-hidden Dock itself uses layers 18-20 full-screen windows, which must be ignored). Dimming there would darken
         // the window thumbnails, so the caller hides the overlay meanwhile.
         let dockPID = NSRunningApplication
             .runningApplications(withBundleIdentifier: "com.apple.dock")
@@ -196,11 +196,12 @@ final class OverlayController {
         for info in list {
             if let dockPID = dockPID,
                info[kCGWindowOwnerPID as String] as? pid_t == dockPID,
-               let layer = info[kCGWindowLayer as String] as? Int, layer > 0,
+               let layer = info[kCGWindowLayer as String] as? Int, layer > 20,
                let b = info[kCGWindowBounds as String] as? [String: Any],
                let w = b["Width"] as? Double, let h = b["Height"] as? Double,
                w >= Double(screen.width) * 0.9, h >= Double(screen.height) * 0.9 {
                 systemUI = true
+                logSystemUI(info)
             }
             guard let pid = info[kCGWindowOwnerPID as String] as? pid_t, pid != ours,
                   let layer = info[kCGWindowLayer as String] as? Int, layer == 0,
@@ -213,6 +214,20 @@ final class OverlayController {
             result.append(WinInfo(id: number, pid: pid))
         }
         return (result, systemUI)
+    }
+
+    private var lastLogged = ""
+    /// Writes what triggered the "system UI" mode, to help diagnose false positives
+    /// (e.g. auto-hidden Dock). ~/Library/Logs/HazeClone.log
+    private func logSystemUI(_ info: [String: Any]) {
+        let line = "systemUI: layer=\(info[kCGWindowLayer as String] ?? "?") bounds=\(info[kCGWindowBounds as String] ?? "?") alpha=\(info[kCGWindowAlpha as String] ?? "?") name=\(info[kCGWindowName as String] ?? "")"
+        guard line != lastLogged else { return }
+        lastLogged = line
+        let url = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Logs/HazeClone.log")
+        let data = (ISO8601DateFormatter().string(from: Date()) + " " + line + "\n").data(using: .utf8)!
+        if let h = try? FileHandle(forWritingTo: url) { h.seekToEndOfFile(); h.write(data); try? h.close() }
+        else { try? data.write(to: url) }
     }
 
     private func reposition() {
