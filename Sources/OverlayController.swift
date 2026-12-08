@@ -28,19 +28,18 @@ final class OverlayController {
 
     private(set) var isEnabled: Bool = true
 
-    var intensity: CGFloat {
-        didSet {
-            applyIntensity()
-            UserDefaults.standard.set(Double(intensity), forKey: "hazeIntensity")
-        }
-    }
+    /// Cumulative darkness at depth 0,1,2 (0 = window right behind the active one,
+    /// brightest; 2 = deepest, darkest). Invariant: dims[0] <= dims[1] <= dims[2].
+    private(set) var dims: [CGFloat] = [0.4, 0.6, 0.8]
 
-    /// Total darkness reached at depth level 2 (>= intensity). Only used when depthLevels == 2.
-    var deepIntensity: CGFloat {
-        didSet {
-            applyIntensity()
-            UserDefaults.standard.set(Double(deepIntensity), forKey: "hazeDeepIntensity")
-        }
+    /// Set one level and keep the order: levels never invert.
+    func setDim(_ index: Int, _ value: CGFloat) {
+        guard dims.indices.contains(index) else { return }
+        dims[index] = min(max(value, 0), 0.95)
+        for i in 0..<index where dims[i] > dims[index] { dims[i] = dims[index] }
+        for i in (index + 1)..<dims.count where dims[i] < dims[index] { dims[i] = dims[index] }
+        applyIntensity()
+        UserDefaults.standard.set(dims.map { Double($0) }, forKey: "hazeDims")
     }
 
     /// When true, keep *all* windows of the active app bright (not just the top one).
@@ -52,7 +51,7 @@ final class OverlayController {
         }
     }
 
-    /// Number of dimming levels (1...2).
+    /// Number of dimming levels (1...3).
     var depthLevels: Int {
         didSet {
             UserDefaults.standard.set(depthLevels, forKey: "hazeDepthLevels")
@@ -60,13 +59,14 @@ final class OverlayController {
         }
     }
 
-    static let maxDepth = 2
+    static let maxDepth = 3
 
     init() {
         let d = UserDefaults.standard
-        intensity = CGFloat((d.object(forKey: "hazeIntensity") as? Double) ?? 0.55)
-        let deep = (d.object(forKey: "hazeDeepIntensity") as? Double) ?? 0.85
-        deepIntensity = CGFloat(max(deep, Double(intensity)))
+        if let saved = d.array(forKey: "hazeDims") as? [Double], saved.count == 3 {
+            dims = saved.map { CGFloat($0) }
+            for i in 1..<3 where dims[i] < dims[i - 1] { dims[i] = dims[i - 1] }
+        }
         multiWindowMode = d.bool(forKey: "hazeMultiWindow")
         let saved = (d.object(forKey: "hazeDepthLevels") as? Int) ?? 1
         depthLevels = min(max(saved, 1), OverlayController.maxDepth)
@@ -115,12 +115,11 @@ final class OverlayController {
 
     // MARK: - Window lifecycle
 
-    /// Alpha of overlay k. Level 1 darkens by `intensity`; level 2 stacks on top so
-    /// the cumulative darkness there equals `deepIntensity`.
+    /// Alpha of overlay k so that the cumulative darkness after k+1 stacked
+    /// overlays equals dims[k].
     private func levelAlpha(_ k: Int) -> CGFloat {
-        if k == 0 { return intensity }
-        let deep = max(deepIntensity, intensity)
-        return 1 - (1 - deep) / (1 - intensity)
+        let prev: CGFloat = k == 0 ? 0 : dims[k - 1]
+        return 1 - (1 - dims[k]) / (1 - prev)
     }
 
     private func rebuildWindows() {

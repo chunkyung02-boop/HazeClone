@@ -5,8 +5,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var overlay: OverlayController!
     private var hotKey: HotKeyManager!
-    private var slider: NSSlider!
-    private var deepSlider: NSSlider!
+    private var sliders: [NSSlider] = []
 
     private var toggleItem: NSMenuItem?
     private var multiItem: NSMenuItem?
@@ -50,16 +49,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         menu.addItem(.separator())
 
-        // Opacity sliders: level 1 (window just behind) and level 2 (deeper)
-        let (c1, s1) = makeSlider(title: "Opacity — Level 1", value: overlay.intensity,
-                                  max: 0.9, action: #selector(sliderChanged(_:)))
-        slider = s1
-        menu.addItem(c1)
-        let (c2, s2) = makeSlider(title: "Opacity — Level 2", value: overlay.deepIntensity,
-                                  max: 0.95, action: #selector(deepSliderChanged(_:)))
-        deepSlider = s2
-        deepSlider.isEnabled = overlay.depthLevels >= 2
-        menu.addItem(c2)
+        // Opacity sliders, one per depth: 0 = brightest ... 2 = darkest (never inverted)
+        for i in 0..<3 {
+            let (item, sl) = makeSlider(title: "Opacity — Depth \(i)", value: overlay.dims[i],
+                                        max: 0.95, tag: i)
+            sliders.append(sl)
+            sl.isEnabled = i < overlay.depthLevels
+            menu.addItem(item)
+        }
 
         menu.addItem(.separator())
 
@@ -77,7 +74,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let depth = NSMenuItem(title: "Depth Levels", action: nil, keyEquivalent: "")
         let depthMenu = NSMenu()
         for n in 1...OverlayController.maxDepth {
-            let title = n == 1 ? "1  (active window only)" : "2  (two-step depth)"
+            let title = n == 1 ? "1  (active window only)" : "\(n)  (\(n)-step depth)"
             let item = NSMenuItem(title: title, action: #selector(setDepth(_:)), keyEquivalent: "")
             item.tag = n
             item.target = self
@@ -112,7 +109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func makeSlider(title: String, value: CGFloat, max: Double,
-                            action: Selector) -> (NSMenuItem, NSSlider) {
+                            tag: Int) -> (NSMenuItem, NSSlider) {
         let container = NSView(frame: NSRect(x: 0, y: 0, width: 220, height: 50))
         let label = NSTextField(labelWithString: title)
         label.frame = NSRect(x: 14, y: 28, width: 192, height: 16)
@@ -120,7 +117,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         label.textColor = .secondaryLabelColor
         container.addSubview(label)
         let s = NSSlider(value: Double(value), minValue: 0.0, maxValue: max,
-                         target: self, action: action)
+                         target: self, action: #selector(sliderChanged(_:)))
+        s.tag = tag
         s.frame = NSRect(x: 14, y: 6, width: 192, height: 20)
         s.isContinuous = true
         container.addSubview(s)
@@ -142,16 +140,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func sliderChanged(_ sender: NSSlider) {
-        overlay.intensity = CGFloat(sender.doubleValue)
-        if overlay.deepIntensity < overlay.intensity {
-            overlay.deepIntensity = overlay.intensity
-            deepSlider.doubleValue = Double(overlay.intensity)
-        }
-    }
-
-    @objc private func deepSliderChanged(_ sender: NSSlider) {
-        overlay.deepIntensity = max(CGFloat(sender.doubleValue), overlay.intensity)
-        sender.doubleValue = Double(overlay.deepIntensity)
+        overlay.setDim(sender.tag, CGFloat(sender.doubleValue))
+        // Reflect any neighbours that were pushed to keep the order.
+        for (i, sl) in sliders.enumerated() { sl.doubleValue = Double(overlay.dims[i]) }
     }
 
     @objc private func toggleMultiWindow(_ sender: NSMenuItem) {
@@ -161,7 +152,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func setDepth(_ sender: NSMenuItem) {
         overlay.depthLevels = sender.tag
-        deepSlider.isEnabled = sender.tag >= 2
+        for (i, sl) in sliders.enumerated() { sl.isEnabled = i < sender.tag }
         sender.menu?.items.forEach { $0.state = ($0.tag == sender.tag) ? .on : .off }
     }
 
