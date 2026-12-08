@@ -1,15 +1,16 @@
 import Carbon
 import Cocoa
 
-/// Registers a global hotkey (⌃⌥⌘H) using the Carbon Hot Key API.
+/// Registers the global hotkeys (⌃⌥⌘H, ⌃⌥⌘D) using the Carbon Hot Key API.
 /// This path does NOT require Accessibility permission.
 final class HotKeyManager {
 
-    private var hotKeyRef: EventHotKeyRef?
+    private var hotKeyRefs: [EventHotKeyRef?] = []
     private var handlerRef: EventHandlerRef?
 
-    /// Called on the main thread when the hotkey is pressed.
-    var onTrigger: (() -> Void)?
+    /// Called on the main thread when a hotkey is pressed.
+    var onTrigger: (() -> Void)?      // ⌃⌥⌘H: dimming on/off
+    var onShowDesktop: (() -> Void)?  // ⌃⌥⌘D: hide / restore all windows
 
     init() {
         var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard),
@@ -19,23 +20,34 @@ final class HotKeyManager {
 
         // C function pointer: must be non-capturing; context arrives via userData.
         InstallEventHandler(GetApplicationEventTarget(),
-            { (_, _, userData) -> OSStatus in
+            { (_, event, userData) -> OSStatus in
                 guard let userData = userData else { return noErr }
                 let manager = Unmanaged<HotKeyManager>.fromOpaque(userData).takeUnretainedValue()
-                DispatchQueue.main.async { manager.onTrigger?() }
+                var pressed = EventHotKeyID()
+                GetEventParameter(event, EventParamName(kEventParamDirectObject),
+                                  EventParamType(typeEventHotKeyID), nil,
+                                  MemoryLayout<EventHotKeyID>.size, nil, &pressed)
+                let id = pressed.id
+                DispatchQueue.main.async {
+                    if id == 2 { manager.onShowDesktop?() } else { manager.onTrigger?() }
+                }
                 return noErr
             },
             1, &eventType, selfPtr, &handlerRef)
 
-        // Signature 'HAZE', id 1.
-        let hotKeyID = EventHotKeyID(signature: OSType(0x48415A45), id: 1)
+        // Signature 'HAZE'; id 1 = dimming, id 2 = show desktop.
         let modifiers = UInt32(controlKey | optionKey | cmdKey)
-        RegisterEventHotKey(UInt32(kVK_ANSI_H), modifiers, hotKeyID,
-                            GetApplicationEventTarget(), 0, &hotKeyRef)
+        for (id, key) in [(UInt32(1), kVK_ANSI_H), (UInt32(2), kVK_ANSI_D)] {
+            var ref: EventHotKeyRef?
+            RegisterEventHotKey(UInt32(key), modifiers,
+                                EventHotKeyID(signature: OSType(0x48415A45), id: id),
+                                GetApplicationEventTarget(), 0, &ref)
+            hotKeyRefs.append(ref)
+        }
     }
 
     deinit {
-        if let ref = hotKeyRef { UnregisterEventHotKey(ref) }
+        hotKeyRefs.compactMap { $0 }.forEach { UnregisterEventHotKey($0) }
         if let ref = handlerRef { RemoveEventHandler(ref) }
     }
 }

@@ -7,9 +7,9 @@ import Cocoa
 ///    normal window level.
 ///  - The overlay is re-ordered to sit *directly below the active window*, so
 ///    the active window stays bright and everything behind it is dimmed.
-///  - Depth mode: N overlays are stacked. Overlay k sits below the k-th window
-///    behind the active one, so windows get progressively darker the deeper
-///    they are in the z-order (1 level = classic "only the active window").
+///  - Two overlays are stacked: overlay 0 sits directly below the active window
+///    (dims every app behind it), overlay 1 sits below the backmost window
+///    (additionally dims only the desktop background).
 ///  - Windows are found via CGWindowListCopyWindowInfo. We only read identity
 ///    and geometry, never contents, so no Screen Recording / Accessibility
 ///    permission is needed.
@@ -20,17 +20,20 @@ final class OverlayController {
         let pid: pid_t
     }
 
-    /// windows[k] = overlay for depth level k.
+    /// windows[0] = apps behind the active window, windows[1] = desktop background.
     private var windows: [NSWindow] = []
     private var timer: Timer?
     private var lastSignature: [CGWindowID] = []
+    /// True while the desktop itself is focused (Finder frontmost, no window): the
+    /// background overlay is dropped so the wallpaper is only as dim as the apps.
+    private var desktopFocus = false
     private var tick = 0
 
     private(set) var isEnabled: Bool = true
 
-    /// Cumulative darkness at depth 0,1,2 (0 = window right behind the active one,
-    /// brightest; 2 = deepest, darkest). Invariant: dims[0] <= dims[1] <= dims[2].
-    private(set) var dims: [CGFloat] = [0.4, 0.6, 0.8]
+    /// Darkness of [apps behind the active window, desktop background].
+    /// Invariant: dims[0] <= dims[1] (the background is never brighter than the apps).
+    private(set) var dims: [CGFloat] = [0.5, 0.8]
 
     /// Set one level and keep the order: levels never invert.
     func setDim(_ index: Int, _ value: CGFloat) {
@@ -42,6 +45,14 @@ final class OverlayController {
         UserDefaults.standard.set(dims.map { Double($0) }, forKey: "hazeDims")
     }
 
+    /// Apply a saved preset (both dimming values) at once.
+    func apply(_ p: Preset) {
+        dims = p.dims.map { CGFloat($0) }
+        if dims[1] < dims[0] { dims[1] = dims[0] }
+        UserDefaults.standard.set(dims.map { Double($0) }, forKey: "hazeDims")
+        applyIntensity()
+    }
+
     /// When true, keep *all* windows of the active app bright (not just the top one).
     var multiWindowMode: Bool {
         didSet {
@@ -51,25 +62,14 @@ final class OverlayController {
         }
     }
 
-    /// Number of dimming levels (1...3).
-    var depthLevels: Int {
-        didSet {
-            UserDefaults.standard.set(depthLevels, forKey: "hazeDepthLevels")
-            rebuildWindows()
-        }
-    }
-
-    static let maxDepth = 3
-
     init() {
         let d = UserDefaults.standard
-        if let saved = d.array(forKey: "hazeDims") as? [Double], saved.count == 3 {
-            dims = saved.map { CGFloat($0) }
-            for i in 1..<3 where dims[i] < dims[i - 1] { dims[i] = dims[i - 1] }
+        if let saved = d.array(forKey: "hazeDims") as? [Double], saved.count >= 2 {
+            // Older versions stored 3 depth values: keep the first and the last.
+            dims = [CGFloat(saved[0]), CGFloat(saved[saved.count - 1])]
+            if dims[1] < dims[0] { dims[1] = dims[0] }
         }
         multiWindowMode = d.bool(forKey: "hazeMultiWindow")
-        let saved = (d.object(forKey: "hazeDepthLevels") as? Int) ?? 1
-        depthLevels = min(max(saved, 1), OverlayController.maxDepth)
 
         rebuildWindows()
 
@@ -130,7 +130,7 @@ final class OverlayController {
         for screen in NSScreen.screens { union = union.union(screen.frame) }
         guard !union.isNull else { return }
 
-        for k in 0..<depthLevels {
+        for k in 0..<2 {
             let w = NSWindow(contentRect: union, styleMask: .borderless,
                              backing: .buffered, defer: false)
             w.isOpaque = false
@@ -191,9 +191,36 @@ final class OverlayController {
             .first?.processIdentifier
         let screen = NSScreen.main?.frame.size ?? CGSize(width: 1, height: 1)
         var systemUI = false
+        // Screens in CoreGraphics coordinates (origin top-left of the primary screen).
+        let primaryH = NSScreen.screens.first?.frame.height ?? 0
+        let screenRects = NSScreen.screens.map {
+            CGRect(x: $0.frame.minX, y: primaryH - $0.frame.maxY, width: $0.frame.width, height: $0.frame.height)
+        }
 
         var result: [WinInfo] = []
+        var candidates = 0, fullyVisible = 0
+        let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
         for info in list {
+            // Native full screen (e.g. YouTube in Safari): the front app's window
+            // covers a whole screen, menu bar included. It lives in its own Space,
+            // so there is nothing to dim; hide the overlay instead of darkening it.
+            if let fp = frontPID, info[kCGWindowOwnerPID as String] as? pid_t == fp,
+               let l = info[kCGWindowLayer as String] as? Int, l <= 0,
+               let b = info[kCGWindowBounds as String] as? [String: Any],
+               let x = b["X"] as? Double, let y = b["Y"] as? Double,
+               let w = b["Width"] as? Double, let h = b["Height"] as? Double,
+               screenRects.contains(where: { abs($0.minX - x) < 2 && abs($0.width - w) < 2
+                                             && abs($0.maxY - (y + h)) < 2
+                                             && y - $0.minY <= 40 }) {   // Safari video full screen starts ~34px down (notch area)
+                systemUI = true
+            }
+            // Mission Control: the Dock process adds small "appicon" label windows at
+            // layer 17 (seen in a live capture). The auto-hidden Dock never does.
+            if let dockPID = dockPID,
+               info[kCGWindowOwnerPID as String] as? pid_t == dockPID,
+               info[kCGWindowLayer as String] as? Int == 17 {
+                systemUI = true
+            }
             if let dockPID = dockPID,
                info[kCGWindowOwnerPID as String] as? pid_t == dockPID,
                let layer = info[kCGWindowLayer as String] as? Int, layer > 20,
@@ -201,7 +228,6 @@ final class OverlayController {
                let w = b["Width"] as? Double, let h = b["Height"] as? Double,
                w >= Double(screen.width) * 0.9, h >= Double(screen.height) * 0.9 {
                 systemUI = true
-                logSystemUI(info)
             }
             guard let pid = info[kCGWindowOwnerPID as String] as? pid_t, pid != ours,
                   let layer = info[kCGWindowLayer as String] as? Int, layer == 0,
@@ -210,24 +236,34 @@ final class OverlayController {
             if let a = info[kCGWindowAlpha as String] as? Double, a < 0.05 { continue }
             if let b = info[kCGWindowBounds as String] as? [String: Any],
                let w = b["Width"] as? Double, let h = b["Height"] as? Double,
-               min(w, h) < 80 { continue }
+               let x = b["X"] as? Double, let y = b["Y"] as? Double {
+                if min(w, h) < 80 { continue }
+                // Ignore windows that are not actually visible on any screen
+                // (parked off-screen helpers of Electron apps etc.). If one of
+                // those were picked as "the active window", the overlay would
+                // sit below it and cover the real window -> everything dark.
+                // "Reveal desktop" (clicking the wallpaper) slides windows almost fully
+                // off-screen but leaves a thin sliver; require a real visible part.
+                let r = CGRect(x: x, y: y, width: w, height: h)
+                var best: CGFloat = 0
+                for sr in screenRects {
+                    let i = sr.intersection(r)
+                    if !i.isNull { best = max(best, i.width * i.height / (r.width * r.height)) }
+                }
+                candidates += 1
+                if best >= 0.9 { fullyVisible += 1 }
+                let visible = screenRects.contains { sr in
+                    let i = sr.intersection(r)
+                    return !i.isNull && i.width >= 80 && i.height >= 80
+                }
+                if !visible { continue }
+            }
             result.append(WinInfo(id: number, pid: pid))
         }
+        // "Reveal desktop": every window is being slid off to the sides. Hide the
+        // overlay during the animation, otherwise a dark band stays behind.
+        if candidates > 0 && fullyVisible == 0 { systemUI = true }
         return (result, systemUI)
-    }
-
-    private var lastLogged = ""
-    /// Writes what triggered the "system UI" mode, to help diagnose false positives
-    /// (e.g. auto-hidden Dock). ~/Library/Logs/HazeClone.log
-    private func logSystemUI(_ info: [String: Any]) {
-        let line = "systemUI: layer=\(info[kCGWindowLayer as String] ?? "?") bounds=\(info[kCGWindowBounds as String] ?? "?") alpha=\(info[kCGWindowAlpha as String] ?? "?") name=\(info[kCGWindowName as String] ?? "")"
-        guard line != lastLogged else { return }
-        lastLogged = line
-        let url = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Logs/HazeClone.log")
-        let data = (ISO8601DateFormatter().string(from: Date()) + " " + line + "\n").data(using: .utf8)!
-        if let h = try? FileHandle(forWritingTo: url) { h.seekToEndOfFile(); h.write(data); try? h.close() }
-        else { try? data.write(to: url) }
     }
 
     private func reposition() {
@@ -251,14 +287,16 @@ final class OverlayController {
         let reassert = tick % 10 == 0   // periodic safety net
 
         let t: Int
+        let desktop = mine.isEmpty && front.bundleIdentifier == "com.apple.finder"
         if let first = mine.first, let last = mine.last {
             // Single mode: below the topmost window of the active app.
             // Multi mode: below its backmost window, so all of its windows stay bright.
             t = multiWindowMode ? last : first
         } else if !list.isEmpty {
             // The front app has no regular window: its last window was just
-            // closed, or it is Finder showing only the desktop, or a helper like
-            // Screenshot. Highlight the next window, i.e. the topmost one on screen.
+            // closed, Finder was clicked on the desktop, or it is a helper like
+            // Screenshot. Keep the topmost window on screen bright instead of
+            // switching the dimming off (that looked like an on/off flicker).
             t = 0
         } else {
             // No windows anywhere: nothing to keep bright, so show no dimming.
@@ -269,17 +307,18 @@ final class OverlayController {
             return
         }
 
-        var sig: [CGWindowID] = []
-        for k in 0..<windows.count where t + k < list.count {
-            sig.append(list[t + k].id)
-        }
+        // [below the active window, below the backmost window]
+        let sig: [CGWindowID] = [list[t].id, list[list.count - 1].id]
 
-        if sig != lastSignature || reassert {
+        if sig != lastSignature || reassert || desktop != desktopFocus {
+            desktopFocus = desktop
             for (k, w) in windows.enumerated() {
-                if k < sig.count {
+                if k == 1 && desktop {
+                    w.orderOut(nil)   // desktop focused: wallpaper not dimmed extra
+                } else if k < sig.count {
                     w.order(.below, relativeTo: Int(sig[k]))
                 } else {
-                    w.orderOut(nil)   // fewer windows than depth levels
+                    w.orderOut(nil)
                 }
             }
             lastSignature = sig

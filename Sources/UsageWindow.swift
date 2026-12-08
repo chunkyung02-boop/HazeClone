@@ -80,13 +80,13 @@ final class UsageWindowController: NSObject {
 
     func show() {
         if window == nil {
-            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 450),
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 490),
                              styleMask: [.titled, .closable],
                              backing: .buffered, defer: false)
             w.title = "HazeClone — 사용 현황"
             w.isReleasedWhenClosed = false
             let content = NSView(frame: w.contentRect(forFrameRect: w.frame))
-            let v = HeatView(frame: NSRect(x: 0, y: 40, width: 640, height: 410))
+            let v = HeatView(frame: NSRect(x: 0, y: 40, width: 640, height: 450))
             content.addSubview(v)
             let reset = NSButton(title: "기록 지우기", target: self, action: #selector(resetTapped))
             reset.frame = NSRect(x: 520, y: 8, width: 110, height: 28)

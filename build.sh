@@ -7,7 +7,7 @@ cd "$(dirname "$0")"
 APP="HazeClone.app"
 BIN="HazeClone"
 BUNDLE_ID="com.example.hazeclone"
-VERSION="1.0"
+VERSION="1.2.0"
 
 echo "==> Cleaning"
 rm -rf "$APP"

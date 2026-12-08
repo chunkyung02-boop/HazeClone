@@ -6,7 +6,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var overlay: OverlayController!
     private var hotKey: HotKeyManager!
     private var sliders: [NSSlider] = []
+    private var presetsItem: NSMenuItem?
     private let usageWindow = UsageWindowController()
+    private let hider = WindowHider()
 
     private var toggleItem: NSMenuItem?
     private var multiItem: NSMenuItem?
@@ -33,6 +35,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             UsageTracker.shared.record(.hotkey)
             self?.performToggle()
         }
+        // ⌃⌥⌘D hides all windows; pressing it again brings them back.
+        hotKey.onShowDesktop = { [weak self] in self?.showDesktop() }
     }
 
     private func buildMenu() {
@@ -51,14 +55,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hint.isEnabled = false
         menu.addItem(hint)
 
+        let desktop = NSMenuItem(title: "Hide / Restore All Windows (⌃⌥⌘D)",
+                                 action: #selector(showDesktop), keyEquivalent: "")
+        desktop.target = self
+        menu.addItem(desktop)
+
         menu.addItem(.separator())
 
-        // Opacity sliders, one per depth: 0 = brightest ... 2 = darkest (never inverted)
-        for i in 0..<3 {
-            let (item, sl) = makeSlider(title: "Opacity — Depth \(i)", value: overlay.dims[i],
+        // Two dimming sliders: apps behind the active window, and the desktop background.
+        // The background is never brighter than the apps (no inversion).
+        let titles = ["Dim — Apps behind", "Dim — Background"]
+        for i in 0..<2 {
+            let (item, sl) = makeSlider(title: titles[i], value: overlay.dims[i],
                                         max: 0.95, tag: i)
             sliders.append(sl)
-            sl.isEnabled = i < overlay.depthLevels
             menu.addItem(item)
         }
 
@@ -73,20 +83,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(multi)
         multiItem = multi
 
-        // Depth levels: 1 = only the active window is bright, everything else
-        // equally dim. 2...5 = windows get progressively darker the deeper they are.
-        let depth = NSMenuItem(title: "Depth Levels", action: nil, keyEquivalent: "")
-        let depthMenu = NSMenu()
-        for n in 1...OverlayController.maxDepth {
-            let title = n == 1 ? "1  (active window only)" : "\(n)  (\(n)-step depth)"
-            let item = NSMenuItem(title: title, action: #selector(setDepth(_:)), keyEquivalent: "")
-            item.tag = n
-            item.target = self
-            item.state = (overlay.depthLevels == n) ? .on : .off
-            depthMenu.addItem(item)
-        }
-        depth.submenu = depthMenu
-        menu.addItem(depth)
+        // Presets
+        let presets = NSMenuItem(title: "Presets", action: nil, keyEquivalent: "")
+        presets.submenu = NSMenu()
+        menu.addItem(presets)
+        presetsItem = presets
+        rebuildPresetMenu()
 
         // Launch at login
         let login = NSMenuItem(title: "Launch at Login",
@@ -136,12 +138,86 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return (item, s)
     }
 
+    // MARK: - Presets
+
+    private func rebuildPresetMenu() {
+        guard let sub = presetsItem?.submenu else { return }
+        sub.removeAllItems()
+        let list = PresetStore.all()
+        for p in list {
+            let item = NSMenuItem(title: p.name,
+                                  action: #selector(applyPreset(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = p.name
+            sub.addItem(item)
+        }
+        if !list.isEmpty { sub.addItem(.separator()) }
+        let save = NSMenuItem(title: "Save Current as Preset…",
+                              action: #selector(savePreset), keyEquivalent: "")
+        save.target = self
+        sub.addItem(save)
+        if !list.isEmpty {
+            let del = NSMenuItem(title: "Delete Preset", action: nil, keyEquivalent: "")
+            let delMenu = NSMenu()
+            for p in list {
+                let d = NSMenuItem(title: p.name, action: #selector(deletePreset(_:)), keyEquivalent: "")
+                d.target = self
+                d.representedObject = p.name
+                delMenu.addItem(d)
+            }
+            del.submenu = delMenu
+            sub.addItem(del)
+        }
+    }
+
+    private func syncControls() {
+        for (i, sl) in sliders.enumerated() { sl.doubleValue = Double(overlay.dims[i]) }
+    }
+
+    @objc private func applyPreset(_ sender: NSMenuItem) {
+        guard let name = sender.representedObject as? String,
+              let p = PresetStore.all().first(where: { $0.name == name }) else { return }
+        UsageTracker.shared.record(.preset)
+        overlay.apply(p)
+        syncControls()
+    }
+
+    @objc private func savePreset() {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Save current settings as preset"
+        alert.informativeText = "Saves both dimming values (apps behind, background). Same name overwrites."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
+        field.placeholderString = "e.g. Night"
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let name = field.stringValue.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty else { return }
+        UsageTracker.shared.record(.preset)
+        PresetStore.save(Preset(name: name, dims: overlay.dims.map { Double($0) }))
+        rebuildPresetMenu()
+    }
+
+    @objc private func deletePreset(_ sender: NSMenuItem) {
+        guard let name = sender.representedObject as? String else { return }
+        PresetStore.delete(named: name)
+        rebuildPresetMenu()
+    }
+
     // MARK: - Actions
 
     private func performToggle() {
         overlay.setEnabled(!overlay.isEnabled)
         toggleItem?.state = overlay.isEnabled ? .on : .off
         toggleItem?.title = overlay.isEnabled ? "Dimming On" : "Dimming Off"
+    }
+
+    @objc private func showDesktop() {
+        UsageTracker.shared.record(.desktop)
+        hider.toggle()
     }
 
     @objc private func toggleDimming(_ sender: NSMenuItem) {
@@ -152,7 +228,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func sliderChanged(_ sender: NSSlider) {
         // Count one use per drag (on release), not per tiny movement.
         if NSApp.currentEvent?.type == .leftMouseUp,
-           let f = [Feature.opacity0, .opacity1, .opacity2][safe: sender.tag] {
+           let f = [Feature.opacity0, .opacity1][safe: sender.tag] {
             UsageTracker.shared.record(f)
         }
         overlay.setDim(sender.tag, CGFloat(sender.doubleValue))
@@ -164,13 +240,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         UsageTracker.shared.record(.multi)
         overlay.multiWindowMode.toggle()
         sender.state = overlay.multiWindowMode ? .on : .off
-    }
-
-    @objc private func setDepth(_ sender: NSMenuItem) {
-        overlay.depthLevels = sender.tag
-        UsageTracker.shared.record([Feature.depth1, .depth2, .depth3][sender.tag - 1])
-        for (i, sl) in sliders.enumerated() { sl.isEnabled = i < sender.tag }
-        sender.menu?.items.forEach { $0.state = ($0.tag == sender.tag) ? .on : .off }
     }
 
     @objc private func toggleLogin(_ sender: NSMenuItem) {

@@ -2,19 +2,17 @@ import Foundation
 
 /// Every button/control in the menu that we count. Order = order in the menu.
 enum Feature: String, CaseIterable {
-    case toggle, hotkey, opacity0, opacity1, opacity2, multi, depth1, depth2, depth3, login, quit
+    case toggle, hotkey, desktop, opacity0, opacity1, multi, preset, login, quit
 
     var title: String {
         switch self {
         case .toggle:   return "Dimming On/Off (menu)"
         case .hotkey:   return "Shortcut ⌃⌥⌘H"
-        case .opacity0: return "Opacity — Depth 0"
-        case .opacity1: return "Opacity — Depth 1"
-        case .opacity2: return "Opacity — Depth 2"
+        case .desktop:  return "Hide / Restore All Windows"
+        case .opacity0: return "Dim — Apps behind"
+        case .opacity1: return "Dim — Background"
         case .multi:    return "Highlight All Windows"
-        case .depth1:   return "Depth Levels: 1"
-        case .depth2:   return "Depth Levels: 2"
-        case .depth3:   return "Depth Levels: 3"
+        case .preset:   return "Presets"
         case .login:    return "Launch at Login"
         case .quit:     return "Quit"
         }
